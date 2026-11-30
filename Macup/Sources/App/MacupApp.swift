@@ -6,8 +6,7 @@ struct MacupApp: App {
     @State private var settings = Preferences.shared
 
     init() {
-        // Screenshot mode renders fixtures and quits; a real scan would only slow that down.
-        if ProcessInfo.processInfo.environment["MACUP_SCREENSHOTS"] == nil { UpdateStore.shared.start() }
+        if !AutomatedRun.isActive { UpdateStore.shared.start() }
     }
 
     var body: some Scene {

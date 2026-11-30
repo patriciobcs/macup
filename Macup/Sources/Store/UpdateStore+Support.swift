@@ -46,18 +46,23 @@ extension UpdateStore {
 
     static func isSelfCask(_ p: OutdatedPackage) -> Bool { p.manager == .brew && p.name == "macup" }
 
-    /// Installs what is ready, at most once per chosen interval. Called after a scan, so it follows the
-    /// same schedule as checking.
+    var nextAutoUpdate: Date? {
+        lastAutoUpdate?.addingTimeInterval(max(1, settings.autoUpdateIntervalHours) * 3600)
+    }
+
+    /// The interval starts when a scheduled batch can actually take the update lock.
     var autoUpdateIsDue: Bool {
         guard settings.autoUpdate, !isUpgradingAnything, !isCommandLine else { return false }
-        let interval = max(1, settings.autoUpdateIntervalHours) * 3600
-        if let lastAutoUpdate, Date().timeIntervalSince(lastAutoUpdate) < interval { return false }
-        // Only what an unattended run would really install: anything left for System Settings or behind a
-        // password would spend the interval on nothing and hold back the next real update a whole day.
-        if eligible.contains(where: { !$0.manualOnly && !needsAdmin($0) && !updatesInTerminal($0) }) {
-            return true
-        }
-        return selfCaskUpdate.map { isEligible($0) && !needsAdmin($0) } ?? false
+        if let nextAutoUpdate, Date() < nextAutoUpdate { return false }
+        return hasAutomaticUpdates
+    }
+
+    var unattendedUpdates: [OutdatedPackage] {
+        batchUpdates.filter { !needsAdmin($0) }
+    }
+
+    var hasAutomaticUpdates: Bool {
+        !unattendedUpdates.isEmpty || (selfCaskUpdate.map { isEligible($0) && !needsAdmin($0) } ?? false)
     }
 
     var hiddenSystemCount: Int { settings.hideSystemPackages ? packages.filter(\.isSystem).count : 0 }
@@ -76,10 +81,22 @@ extension UpdateStore {
     var selfUpdateCount: Int { selfCaskUpdate == nil ? 0 : 1 }
     var badgeCount: Int { eligible.count + selfUpdateCount }
 
-    /// What "Update All" will actually run (system updates are a hand-off to System Settings, and casks
-    /// that need sudo are left for Terminal).
-    var updatableCount: Int {
-        eligible.filter { !$0.manualOnly && !updatesInTerminal($0) }.count + selfUpdateCount
+    /// A batch skips items that need an individual selection or handoff.
+    func canBatchUpdate(_ pkg: OutdatedPackage) -> Bool {
+        !pkg.manualOnly && !pkg.opensExternally && !updatesInTerminal(pkg)
+    }
+
+    var batchUpdates: [OutdatedPackage] {
+        eligible.filter { canBatchUpdate($0) }
+    }
+
+    var updatableCount: Int { batchUpdates.count + selfUpdateCount }
+    var individualUpdateCount: Int { eligible.count - batchUpdates.count }
+
+    func batchUpdateTitle(for manager: Manager, items: [OutdatedPackage]) -> String? {
+        let count = items.filter { canBatchUpdate($0) }.count
+        guard count > 1 || (manager == .rustup && count == 1) else { return nil }
+        return count == items.count ? "Update All" : "Update \(count)"
     }
 
     /// True while this specific package is being upgraded (a manager-wide lock also covers rustup toolchains).

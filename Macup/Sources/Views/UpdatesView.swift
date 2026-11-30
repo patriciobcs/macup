@@ -41,6 +41,9 @@ struct UpdatesView: View {
         if n == 0 && store.hasScanProblems { return "Could not check all updates" }
         if n == 0 && store.hasUncheckedInstallations { return "No known updates" }
         if n == 0 { return "Everything is up to date" }
+        if store.updatableCount == 0 {
+            return "\(n) update\(n == 1 ? "" : "s") need\(n == 1 ? "s" : "") individual action"
+        }
         return "\(n) update\(n == 1 ? "" : "s") ready"
     }
 
@@ -92,8 +95,8 @@ struct UpdatesView: View {
                     Label("Asks for your password", systemImage: "lock").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                if items.count > 1 || manager == .rustup {
-                    Button("Update all") { Task { await store.upgradeAll(manager) } }
+                if let title = store.batchUpdateTitle(for: manager, items: items) {
+                    Button(title) { Task { await store.upgradeAll(manager) } }
                         .controlSize(.small).disabled(store.isUpgrading(manager) || store.isUpgradingAnything)
                 }
             }
@@ -116,7 +119,10 @@ struct UpdatesView: View {
 
     private var footer: some View {
         HStack {
-            if let last = store.lastScan {
+            if store.individualUpdateCount > 0 && store.updatableCount > 0 {
+                Text("\(store.individualUpdateCount) require individual action").font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if let last = store.lastScan {
                 Text("Checked \(last, format: .relative(presentation: .named))").font(.caption).foregroundStyle(
                     .secondary)
             }

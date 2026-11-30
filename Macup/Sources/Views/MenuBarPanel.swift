@@ -71,6 +71,7 @@ struct MenuBarPanel: View {
 
     private var subtitle: String {
         if store.isScanning { return "Scanning package managers…" }
+        if store.individualUpdateCount > 0 { return "\(store.individualUpdateCount) require individual action" }
         if let last = store.lastScan { return "Checked \(last.formatted(.relative(presentation: .named)))" }
         return "Not checked yet"
     }
@@ -112,7 +113,7 @@ struct MenuBarPanel: View {
                 let items = eligible.filter { $0.manager == manager }
                 if !items.isEmpty {
                     PanelDivider()
-                    sectionHeader(manager, count: items.count)
+                    sectionHeader(manager, items: items)
                     ForEach(items) { PanelRow(pkg: $0, dimmed: false) }
                 }
             }
@@ -144,7 +145,7 @@ struct MenuBarPanel: View {
         }
     }
 
-    private func sectionHeader(_ manager: Manager, count: Int) -> some View {
+    private func sectionHeader(_ manager: Manager, items: [OutdatedPackage]) -> some View {
         HStack(spacing: 4) {
             Text(manager.title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
             if store.needsAdmin(manager) {
@@ -152,8 +153,8 @@ struct MenuBarPanel: View {
                     .help("Updating asks for your administrator password")
             }
             Spacer()
-            if count > 1 || manager == .rustup {
-                Button("Update All") { Task { await store.upgradeAll(manager) } }
+            if let title = store.batchUpdateTitle(for: manager, items: items) {
+                Button(title) { Task { await store.upgradeAll(manager) } }
                     .buttonStyle(.borderless).font(.caption)
                     .disabled(store.isUpgradingAnything)
             }

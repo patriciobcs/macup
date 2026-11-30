@@ -34,10 +34,9 @@ struct SettingsView: View {
                     Picker("Install at most", selection: $settings.autoUpdateIntervalHours) {
                         ForEach(autoChoices, id: \.1) { Text($0.0).tag($0.1) }
                     }
-                    Text(
-                        "Only updates that have passed the minimum age above are installed, and macOS updates are left alone because they need a restart. Anything that asks for an administrator password is skipped."
-                    )
-                    .font(.caption).foregroundStyle(.secondary)
+                    Text("Automatic updates skip items that require individual action or an administrator password.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    automaticUpdateStatus.font(.caption).foregroundStyle(.secondary)
                 }
                 Text(
                     "Waiting before installing a fresh release gives maintainers time to pull broken or compromised versions. Security fixes for a version you have installed use the shorter delay."
@@ -129,6 +128,16 @@ struct SettingsView: View {
         .onChange(of: settings.brewGreedy) { _, _ in Task { await store.scan(managers: [.brew]) } }
         .onChange(of: settings.showMacOSUpdates) { _, on in if on { Task { await store.scan(managers: [.macos]) } } }
         .onChange(of: settings.checkIntervalHours) { _, _ in store.restartSchedule() }
+    }
+
+    @ViewBuilder private var automaticUpdateStatus: some View {
+        if !store.hasAutomaticUpdates {
+            Text("No updates ready for automatic installation.")
+        } else if let next = store.nextAutoUpdate, next > store.clock {
+            Text("Next automatic update can run \(next, format: .relative(presentation: .named)).")
+        } else {
+            Text("Ready updates can install after the next check.")
+        }
     }
 
     private func report(for manager: Manager) -> ManagerReport? {

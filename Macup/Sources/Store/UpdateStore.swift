@@ -130,11 +130,11 @@ final class UpdateStore {
             var nextScan = Date()
             while !Task.isCancelled {
                 guard let self else { return }
-                if Date() >= nextScan || self.autoUpdateIsDue {
+                self.clock = Date()
+                if self.clock >= nextScan || self.autoUpdateIsDue {
                     await self.scan()
                     nextScan = Date().addingTimeInterval(max(0.25, self.settings.checkIntervalHours) * 3600)
                 }
-                self.clock = Date()
                 try? await Task.sleep(for: .seconds(300))
             }
         }
@@ -174,7 +174,7 @@ final class UpdateStore {
             pendingRescan.removeAll()
             await scan(managers: again)
         }
-        await autoUpdateIfDue()
+        if scanError == nil { await autoUpdateIfDue() }
     }
 
     /// One manager finished. Its result is shown straight away; the authoritative merge still happens
@@ -252,8 +252,7 @@ final class UpdateStore {
     /// One package at a time, each leaving the list once it succeeds, then a rescan per manager. What is
     /// upgraded is what is ready bar casks that need sudo (left for Terminal), or `candidates` (the CLI's).
     func upgradeAll(managers: [Manager], candidates: [OutdatedPackage]? = nil) async {
-        let grouped = Dictionary(
-            grouping: candidates ?? eligible.filter { !updatesInTerminal($0) && !$0.manualOnly }, by: \.manager)
+        let grouped = Dictionary(grouping: candidates ?? batchUpdates, by: \.manager)
         for manager in managers where !(manager.opensExternally && managers.count > 1) {
             guard let items = grouped[manager], !upgrading.contains(manager.rawValue) else { continue }
             upgrading.insert(manager.rawValue)
@@ -300,12 +299,13 @@ final class UpdateStore {
     }
 
     private func autoUpdateIfDue() async {
-        guard autoUpdateIsDue else { return }
+        guard autoUpdateIsDue, updateLock.tryAcquire() else { return }
+        defer { updateLock.release() }
         lastAutoUpdate = Date()
         persist()
         // Anything that would ask for an administrator password is left for the user to do knowingly:
         // an unattended run must never put a password prompt on screen out of nowhere.
-        await upgradeAll(managers: Manager.allCases.filter { !needsAdmin($0) })
+        await upgradeAll(managers: Manager.allCases, candidates: unattendedUpdates)
         await updateSelf(unattended: true)
     }
 

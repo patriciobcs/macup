@@ -96,6 +96,43 @@ final class SelfUpdateTests: StubScriptCase {
         XCTAssertNil(store.lastAutoUpdate, "a run with nothing it could do must not hold the next one back")
     }
 
+    func testAnAutomaticUpdateBlockedByAnotherProcessCanRetryWithinTheInterval() async throws {
+        try reportOutdatedToolchain()
+        let otherProcess = UpdateLock(url: directory.appendingPathComponent("update.lock"))
+        XCTAssertTrue(otherProcess.tryAcquire())
+        defer { otherProcess.release() }
+        settings.autoUpdate = true
+        let store = store()
+
+        await store.scan(managers: [.rustup])
+
+        XCTAssertNil(store.lastAutoUpdate)
+        XCTAssertTrue(store.autoUpdateIsDue)
+        XCTAssertTrue(store.history.records.isEmpty)
+
+        otherProcess.release()
+        await store.scan(managers: [.rustup])
+
+        XCTAssertNotNil(store.lastAutoUpdate)
+        XCTAssertEqual(store.history.records.map(\.package), ["stable"])
+        XCTAssertTrue(store.history.records.allSatisfy(\.succeeded))
+    }
+
+    func testAScheduledUpdateWaitsForASuccessfulScan() async throws {
+        let store = store()
+        try reportOutdatedToolchain()
+        await store.scan(managers: [.rustup])
+        XCTAssertEqual(store.eligible.map(\.name), ["stable"])
+        settings.autoUpdate = true
+        try FileManager.default.removeItem(at: directory.appendingPathComponent("macup-scan.sh"))
+
+        await store.scan(managers: [.rustup])
+
+        XCTAssertNotNil(store.scanError)
+        XCTAssertNil(store.lastAutoUpdate)
+        XCTAssertTrue(store.history.records.isEmpty)
+    }
+
     func testOnlyWhatAnUnattendedRunWouldInstallMakesOneDue() {
         // The interval used to be spent on a run that could install nothing, so the next real update
         // waited a whole day. The scheduler also scans as soon as a run is due, so a false "due" would

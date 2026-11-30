@@ -41,6 +41,21 @@ final class InstallationStoreTests: StubScriptCase {
         XCTAssertEqual(store.badgeCount, 2, "Manual updates remain visible")
     }
 
+    func testManagerBatchIsOnlyOfferedForUpdatesItCanRun() async {
+        let store = store()
+        let manual = [item("/usr/local").package, item("/opt/homebrew").package]
+        store.loadFixture(reports: [], packages: manual, log: "")
+        XCTAssertNil(store.batchUpdateTitle(for: .npm, items: store.eligible))
+        XCTAssertEqual(store.individualUpdateCount, 2)
+
+        store.loadFixture(reports: [], packages: manual + [pkg("lodash"), pkg("typescript")], log: "")
+        XCTAssertEqual(store.batchUpdateTitle(for: .npm, items: store.eligible), "Update 2")
+        await store.upgradeAll(.npm)
+
+        XCTAssertEqual(Set(store.history.records.map(\.package)), ["lodash", "typescript"])
+        XCTAssertTrue(store.history.records.allSatisfy(\.succeeded))
+    }
+
     func testInventoryPersistsAndOldStateWithoutInventoryStillLoads() throws {
         let store = UpdateStore(persist: true, directory: directory, installSource: .direct)
         let item = item("/current")
