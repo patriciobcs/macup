@@ -124,7 +124,22 @@ final class ReleaseReadinessTests: StubScriptCase {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.recognitionLanguages = ["en-US"]
-        try VNImageRequestHandler(cgImage: image).perform([request])
+        // Hosted runners can capture at 1x. Vision misses small row labels at that scale
+        // even when the attached screenshot shows them correctly.
+        let recognitionImage = image.width < 2 * Int(size.width) ? try enlargedForOCR(image) : image
+        try VNImageRequestHandler(cgImage: recognitionImage).perform([request])
         return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+    }
+
+    private func enlargedForOCR(_ image: CGImage) throws -> CGImage {
+        let width = image.width * 2
+        let height = image.height * 2
+        let context = try XCTUnwrap(
+            CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return try XCTUnwrap(context.makeImage())
     }
 }
