@@ -7,6 +7,7 @@ struct DiscoveryEnvironment: @unchecked Sendable {
         @Sendable (String, [String], [String: String], TimeInterval, String?) async throws -> SubprocessResult
     typealias Loader = @Sendable (URL) async throws -> Data
     typealias Downloader = @Sendable (URL, URL) async throws -> Void
+    typealias RedirectResolver = @Sendable (URL) async throws -> URL
 
     var home: URL
     var systemRoot: URL
@@ -14,6 +15,7 @@ struct DiscoveryEnvironment: @unchecked Sendable {
     var run: Runner
     var load: Loader
     var download: Downloader?
+    var resolveRedirect: RedirectResolver?
     var now = Date()
 
     static func live(_ provided: [String: String]) -> DiscoveryEnvironment {
@@ -30,16 +32,8 @@ struct DiscoveryEnvironment: @unchecked Sendable {
                     workingDirectory: directory.map { URL(fileURLWithPath: $0) })
             },
             load: { url in
-                guard url.scheme == "https", url.user == nil, url.password == nil else {
-                    throw DiscoveryError.invalid("Update metadata must use HTTPS without embedded credentials")
-                }
-                var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-                request.setValue("MacUp", forHTTPHeaderField: "User-Agent")
-                let (data, response) = try await URLSession.shared.data(for: request)
-                guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode),
-                    response.url?.scheme == "https",
-                    data.count <= 8 * 1_024 * 1_024
-                else { throw DiscoveryError.invalid("The update server did not return usable metadata") }
+                let (data, response) = try await URLSession.shared.data(for: metadataRequest(url))
+                _ = try validateMetadataResponse(response, size: data.count)
                 return data
             },
             download: { url, destination in
@@ -53,7 +47,43 @@ struct DiscoveryEnvironment: @unchecked Sendable {
                     (try temporary.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) <= 512 * 1_024 * 1_024
                 else { throw DiscoveryError.invalid("Invalid or oversized vendor download") }
                 try FileManager.default.moveItem(at: temporary, to: destination)
+            },
+            resolveRedirect: { url in
+                let (data, response) = try await URLSession.shared.data(for: metadataRequest(url, method: "HEAD"))
+                return try validateMetadataResponse(response, size: data.count)
             })
+    }
+
+    private static func metadataRequest(_ url: URL, method: String = "GET") throws -> URLRequest {
+        guard url.scheme == "https", url.user == nil, url.password == nil else {
+            throw DiscoveryError.invalid("Update metadata must use HTTPS without embedded credentials")
+        }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        request.httpMethod = method
+        request.setValue("MacUp", forHTTPHeaderField: "User-Agent")
+        return request
+    }
+
+    static func validateMetadataResponse(_ response: URLResponse, size: Int) throws -> URL {
+        guard let response = response as? HTTPURLResponse, let url = response.url, url.scheme == "https",
+            url.user == nil, url.password == nil
+        else { throw DiscoveryError.invalid("The update server did not return a secure HTTP response") }
+        let status = response.statusCode
+        if url.host == "api.github.com",
+            status == 429
+                || (status == 403
+                    && (response.value(forHTTPHeaderField: "X-RateLimit-Remaining") == "0"
+                        || response.value(forHTTPHeaderField: "Retry-After") != nil))
+        {
+            throw DiscoveryError.invalid("GitHub API rate limit reached. Check again later.")
+        }
+        guard (200..<300).contains(status) else {
+            throw DiscoveryError.invalid("\(url.host ?? "The update server") returned HTTP \(status)")
+        }
+        guard size <= 8 * 1_024 * 1_024 else {
+            throw DiscoveryError.invalid("The update server returned too much metadata")
+        }
+        return url
     }
 
     func system(_ path: String) -> URL {
@@ -69,16 +99,33 @@ struct DiscoveryEnvironment: @unchecked Sendable {
         if name.hasPrefix("/") {
             return FileManager.default.isExecutableFile(atPath: name) ? name : nil
         }
+        return pathExecutable(name)
+            ?? executable(
+                name,
+                in: [
+                    home.appendingPathComponent(".local/bin"), home.appendingPathComponent(".cargo/bin"),
+                    system("opt/homebrew/bin"), system("usr/local/bin"),
+                ])
+    }
+
+    /// Only PATH entries, in lookup order. Manager discovery can also use fallback locations.
+    func pathExecutable(_ name: String) -> String? {
         let path = variables["MACUP_USER_PATH"] ?? variables["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
-        let directories =
-            path.split(separator: ":").map { URL(fileURLWithPath: String($0)) }
-            + [
-                home.appendingPathComponent(".local/bin"), home.appendingPathComponent(".cargo/bin"),
-                system("opt/homebrew/bin"), system("usr/local/bin"),
-            ]
+        let directories = path.split(separator: ":", omittingEmptySubsequences: false).map {
+            $0.isEmpty ? home : fileURL(String($0))
+        }
+        return executable(name, in: directories)
+    }
+
+    private func executable(_ name: String, in directories: [URL]) -> String? {
         for directory in directories {
             let candidate = directory.appendingPathComponent(name).path
-            if FileManager.default.isExecutableFile(atPath: candidate) { return candidate }
+            var isDirectory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: candidate, isDirectory: &isDirectory),
+                !isDirectory.boolValue, FileManager.default.isExecutableFile(atPath: candidate)
+            {
+                return candidate
+            }
         }
         return nil
     }

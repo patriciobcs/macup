@@ -30,7 +30,7 @@ enum Screenshots {
                 size: CGSize(width: 520, height: 700), dark: dark,
                 to: url.appendingPathComponent("settings-\(suffix).png"))
             capture(
-                InstallationsView().environment(store).environment(settings),
+                InstallationsView(scope: .constant(.all)).environment(store).environment(settings),
                 size: CGSize(width: 900, height: 620), dark: dark,
                 to: url.appendingPathComponent("installations-\(suffix).png"))
         }

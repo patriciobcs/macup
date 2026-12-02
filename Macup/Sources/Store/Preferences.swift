@@ -30,6 +30,8 @@ final class Preferences {
     }
     /// Package ids ("manager:name") the user never wants to see, e.g. stub crates that cannot be upgraded.
     var ignoredPackages: Set<String> { didSet { d.set(ignoredPackages.sorted(), forKey: "ignoredPackages") } }
+    /// Scoped installation ids the user chose to keep out of the review queue.
+    var keptInstallations: Set<String> { didSet { d.set(keptInstallations.sorted(), forKey: "keptInstallations") } }
     /// Hide packages that belong to macOS itself (system Ruby gems, Xcode Python). Default: on.
     var hideSystemPackages: Bool { didSet { d.set(hideSystemPackages, forKey: "hideSystemPackages") } }
     /// List macOS and Apple app updates from Software Update. Default: off, since System Settings
@@ -38,6 +40,8 @@ final class Preferences {
     var hasOnboarded: Bool { didSet { d.set(hasOnboarded, forKey: "hasOnboarded") } }
     /// Show the number of ready updates next to the menu bar icon. Default: on.
     var showMenuBarCount: Bool { didSet { d.set(showMenuBarCount, forKey: "showMenuBarCount") } }
+    /// Show manual updates alongside batch updates by default.
+    var combineUpdateLists: Bool { didSet { d.set(combineUpdateLists, forKey: "combineUpdateLists") } }
     /// Commands the user put in place of the built-in ones, keyed "<phase>_<manager>" e.g. "check_npm".
     /// Empty for anything left alone, which is the normal case.
     var commandOverrides: [String: String] { didSet { d.set(commandOverrides, forKey: "commandOverrides") } }
@@ -69,11 +73,13 @@ final class Preferences {
         autoUpdateIntervalHours = d.object(forKey: "autoUpdateIntervalHours") as? Double ?? 24
         disabledManagers = Set((d.stringArray(forKey: "disabledManagers") ?? []).compactMap(Manager.init(rawValue:)))
         ignoredPackages = Set(d.stringArray(forKey: "ignoredPackages") ?? [])
+        keptInstallations = Set(d.stringArray(forKey: "keptInstallations") ?? [])
         hideSystemPackages = d.object(forKey: "hideSystemPackages") as? Bool ?? true
         showMacOSUpdates = d.bool(forKey: "showMacOSUpdates")
         hasOnboarded = d.bool(forKey: "hasOnboarded")
         launchAtLogin = SMAppService.mainApp.status == .enabled
         showMenuBarCount = d.object(forKey: "showMenuBarCount") as? Bool ?? true
+        combineUpdateLists = d.object(forKey: "combineUpdateLists") as? Bool ?? true
         commandOverrides = d.dictionary(forKey: "commandOverrides") as? [String: String] ?? [:]
     }
 

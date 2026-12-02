@@ -97,6 +97,13 @@ enum InstallationActions {
             guard !canonical.contains("/Cellar/") else {
                 throw DiscoveryError.invalid("Homebrew now owns this package; update it with Homebrew")
             }
+            if !removing, !package.needsLatest, let version = document?["version"] as? String,
+                Version.isNewer(version, than: package.latest)
+            {
+                throw DiscoveryError.invalid(
+                    "This npm installation is already at \(version), newer than \(package.latest). Check for updates again."
+                )
+            }
         }
         if package.manager == .apps {
             let identifier =

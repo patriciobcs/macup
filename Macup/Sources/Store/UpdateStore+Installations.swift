@@ -29,4 +29,21 @@ extension UpdateStore {
     var hasUncheckedInstallations: Bool {
         installations.contains { $0.state != .managed && $0.latest == nil && settings.isEnabled($0.manager) }
     }
+
+    var pendingInstallationReviews: [InstalledItem] {
+        installations.filter {
+            $0.requiresReview && settings.isEnabled($0.manager) && !settings.keptInstallations.contains($0.id)
+        }
+    }
+
+    var reviewCopiesTitle: String { "Review Installed Copies (\(pendingInstallationReviews.count))" }
+
+    func setInstallationKept(_ kept: Bool, item: InstalledItem) {
+        guard item.requiresReview else { return }
+        if kept {
+            settings.keptInstallations.insert(item.id)
+        } else {
+            settings.keptInstallations.remove(item.id)
+        }
+    }
 }

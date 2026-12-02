@@ -9,16 +9,16 @@ extension InstallationDiscovery {
         var visited: Set<String> = []
         var items: [InstalledItem] = []
         for prefix in prefixes where !prefix.isEmpty {
-            let root = URL(fileURLWithPath: prefix).resolvingSymlinksInPath()
+            let root = environment.fileURL(prefix).resolvingSymlinksInPath()
             guard visited.insert(root.path).inserted else { continue }
             let modules = root.appendingPathComponent("lib/node_modules")
             let packages = environment.children(modules).flatMap { directory in
                 directory.lastPathComponent.hasPrefix("@") ? environment.children(directory) : [directory]
             }
-            let active = root.path == URL(fileURLWithPath: primary).resolvingSymlinksInPath().path
+            let isDefault = !primary.isEmpty && root.path == environment.fileURL(primary).resolvingSymlinksInPath().path
             var outdated: [String: Any] = [:]
             var checkError: String?
-            if !active, !packages.isEmpty, let npm {
+            if !isDefault, !packages.isEmpty, let npm {
                 do {
                     let checked = try await environment.execute(
                         npm, ["outdated", "--global", "--prefix", root.path, "--json"], timeout: 45)
@@ -37,28 +37,25 @@ extension InstallationDiscovery {
                     let name = document["name"] as? String, let current = document["version"] as? String,
                     validNpmName(name)
                 else { continue }
-                let reference = await npmReference(package: package, root: root, name: name, npm: npm, active: active)
+                let reference = await npmReference(
+                    package: package, root: root, name: name, npm: npm, isDefault: isDefault)
                 var item = InstalledItem(
                     manager: .npm, name: name, version: current, reference: reference,
-                    state: active ? .active : .inactive,
-                    note: active ? "Current npm prefix" : "Another npm prefix; update only when selected")
-                if active {
-                    if let index = existing.packages.firstIndex(where: { $0.manager == .npm && $0.name == name }) {
-                        // Keep custom commands for the active prefix. Scoped actions are needed only
-                        // when the active manager cannot see the installation being changed.
-                        item.latest = existing.packages[index].latest
-                    } else if existing.reports.contains(where: { $0.manager == .npm && $0.status == .ok }) {
-                        item.latest = current
-                    }
+                    note: "Current npm prefix")
+                let defaultPackageIndex =
+                    isDefault ? existing.packages.firstIndex { $0.manager == .npm && $0.name == name } : nil
+                if isDefault {
+                    // Keep the result of the configured check command for the default prefix.
+                    item.latest =
+                        defaultPackageIndex.map { existing.packages[$0].latest }
+                        ?? (existing.reports.contains { $0.manager == .npm && $0.status == .ok } ? current : nil)
                 } else {
+                    let commands = npmCommands(document, name: name)
+                    (item.state, item.note) = npmScope(commands, package: package, root: root)
                     item.latest = (outdated[name] as? [String: Any])?["latest"] as? String
                     if item.latest == nil, checkError == nil { item.latest = current }
-                    if let checkError { item.note = "Could not check this prefix: \(checkError)" }
-                    if !hasLinkedExecutable(document, root: root) {
-                        item.state = .orphaned
-                        item.note = "No command link in this prefix; may be a leftover installation"
-                    }
                 }
+                item.latest = item.latest.map { $0 == "?" || Version.isNewer($0, than: current) ? $0 : current }
                 if environment.owner(of: package.path) == "Homebrew" {
                     item.state = .managed
                     item.latest = nil
@@ -72,27 +69,29 @@ extension InstallationDiscovery {
                     item.reference.update = nil
                     item.note = "Linked checkout; update it through its source project"
                 }
-                if active, let index = existing.packages.firstIndex(where: { $0.manager == .npm && $0.name == name }) {
+                if let index = defaultPackageIndex {
                     if item.reference.update == nil {
                         existing.packages.remove(at: index)
                     } else {
+                        existing.packages[index].installed = current
                         existing.packages[index].installation = item.reference
                     }
                 }
                 items.append(item)
             }
         }
+        existing.packages.removeAll(where: \.isNpmAlreadyCurrent)
         return items
     }
 
     private func npmReference(
-        package: URL, root: URL, name: String, npm: String?, active: Bool
+        package: URL, root: URL, name: String, npm: String?, isDefault: Bool
     ) async -> InstallationReference {
         let action = npm.map {
             InstallationAction(
                 executable: $0, arguments: ["install", "--global", "--prefix", root.path, "\(name)@latest"],
                 environment: ["npm_config_prefix": root.path, "PATH": environment.variables["PATH"] ?? ""],
-                manualOnly: !active)
+                manualOnly: !isDefault)
         }
         let remove = npm.map {
             InstallationAction(
@@ -102,7 +101,7 @@ extension InstallationDiscovery {
         }
         var reference = packageReference(
             path: package, root: root, owner: "npm", name: name, action: action,
-            remove: remove, isDefault: active)
+            remove: remove, isDefault: isDefault)
         reference.publicPackage = await publicNpmPackage(name, executable: npm, root: root)
         return reference
     }
@@ -149,18 +148,44 @@ extension InstallationDiscovery {
         return isPublic
     }
 
-    private func hasLinkedExecutable(_ package: [String: Any], root: URL) -> Bool {
-        let names: [String]
-        if let bins = package["bin"] as? [String: String] {
-            names = Array(bins.keys)
-        } else if package["bin"] is String, let name = package["name"] as? String {
-            names = [String(name.split(separator: "/").last ?? "")]
-        } else {
-            return true
-        }  // libraries are intentional even without command links
-        return names.contains { name in
-            let link = root.appendingPathComponent("bin").appendingPathComponent(name)
-            return FileManager.default.fileExists(atPath: link.path)
+    private func npmCommands(_ manifest: [String: Any], name: String) -> [String: String] {
+        if let declared = manifest["bin"] as? [String: String] {
+            return declared
         }
+        if let relative = manifest["bin"] as? String, let command = name.split(separator: "/").last {
+            return [String(command): relative]
+        }
+        return [:]
+    }
+
+    private func npmScope(
+        _ commands: [String: String], package: URL, root: URL
+    ) -> (InstalledItem.State, String) {
+        if commands.isEmpty {
+            return (.inactive, "Outside the default npm prefix and has no command-line entry points.")
+        }
+        let packagePath = package.resolvingSymlinksInPath().path
+        var selected: [String] = []
+        var hasLink = false
+        for (command, relative) in commands where !command.isEmpty && !command.contains("/") {
+            let target = package.appendingPathComponent(relative).resolvingSymlinksInPath().path
+            guard target.hasPrefix(packagePath + "/") else { continue }
+            if let executable = environment.pathExecutable(command),
+                URL(fileURLWithPath: executable).resolvingSymlinksInPath().path == target
+            {
+                selected.append(command)
+            }
+            let link = root.appendingPathComponent("bin").appendingPathComponent(command)
+            if FileManager.default.isExecutableFile(atPath: link.path), link.resolvingSymlinksInPath().path == target {
+                hasLink = true
+            }
+        }
+        if !selected.isEmpty {
+            return (.active, "On PATH from another npm prefix (\(selected.sorted().joined(separator: ", ")))")
+        }
+        if hasLink {
+            return (.inactive, "MacUp’s shell PATH does not select this copy’s commands.")
+        }
+        return (.orphaned, "No command in this prefix points to this installation.")
     }
 }

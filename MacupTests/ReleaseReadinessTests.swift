@@ -58,7 +58,7 @@ final class ReleaseReadinessTests: StubScriptCase {
         let subject = store()
         await subject.scan(managers: [.npm])
 
-        let text = try renderedText(subject)
+        let text = try renderedText(UpdatesView(), store: subject)
         // OCR can confuse the small connecting words at the runner's display scale. Assert the
         // diagnostic itself: the script is named and reported missing, not merely a generic heading.
         XCTAssertTrue(text.contains("macup-scan.sh") && text.contains("missing"), text)
@@ -71,7 +71,7 @@ final class ReleaseReadinessTests: StubScriptCase {
             reports: [ManagerReport(manager: .npm, status: .error, message: "Error: release-review-failure")],
             packages: [], log: "")
 
-        let text = try renderedText(subject)
+        let text = try renderedText(UpdatesView(), store: subject)
         XCTAssertTrue(text.contains("Could not check all updates"), text)
         XCTAssertTrue(text.contains("npm could not check for updates"), text)
         XCTAssertFalse(text.contains("are up to date"), text)
@@ -84,20 +84,42 @@ final class ReleaseReadinessTests: StubScriptCase {
             packages: [], log: "")
         XCTAssertTrue(subject.isOffline)
 
-        let text = try renderedText(subject)
+        let text = try renderedText(UpdatesView(), store: subject)
         XCTAssertTrue(text.contains("No internet connection"), text)
         XCTAssertFalse(text.contains("are up to date"), text)
     }
 
-    private func renderedText(_ subject: UpdateStore) throws -> String {
+    func testMenuBarShowsManualUpdateRowsWhenListsAreTogether() throws {
+        let subject = store()
+        subject.loadFixture(
+            reports: [], packages: [pkg("Firefox", manager: .brew, kind: "cask"), pkg("Sequoia", manager: .macos)],
+            log: "")
+        let panelSize = CGSize(width: 320, height: 480)
+
+        settings.combineUpdateLists = true
+        let together = try renderedText(MenuBarPanel(), store: subject, size: panelSize)
+        XCTAssertTrue(together.contains("Firefox") && together.contains("Sequoia"), together)
+        XCTAssertTrue(together.contains("2 updates ready"), together)
+        XCTAssertFalse(together.contains("Manual Updates"), together)
+
+        settings.combineUpdateLists = false
+        let separate = try renderedText(MenuBarPanel(), store: subject, size: panelSize)
+        XCTAssertTrue(separate.contains("Firefox") && separate.contains("Manual Updates"), separate)
+        XCTAssertTrue(separate.contains("1 update ready"), separate)
+        XCTAssertFalse(separate.contains("Sequoia"), separate)
+    }
+
+    private func renderedText(
+        _ view: some View, store: UpdateStore, size: CGSize = CGSize(width: 800, height: 600)
+    ) throws -> String {
         let bitmap = try XCTUnwrap(
             renderBitmap(
-                UpdatesView().environment(subject).environment(settings)
+                view.environment(store).environment(settings)
                     .environment(\.colorScheme, .light).background(Color.white),
-                size: CGSize(width: 800, height: 600)))
+                size: size))
         let image = try XCTUnwrap(bitmap.cgImage)
         let attachment = XCTAttachment(image: NSImage(cgImage: image, size: .zero))
-        attachment.name = "Rendered update notices"
+        attachment.name = "Rendered update list"
         add(attachment)
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate

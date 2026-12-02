@@ -63,6 +63,8 @@ struct InstalledItem: Identifiable, Codable, Hashable {
     var note = ""
 
     var id: String { "\(manager.rawValue):\(reference.key):\(name)" }
+    var requiresReview: Bool { state == .inactive || state == .orphaned }
+
     var package: OutdatedPackage {
         var result = OutdatedPackage(
             manager: manager, name: name, installed: version, latest: latest ?? version,

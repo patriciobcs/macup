@@ -33,6 +33,31 @@ final class InstallationNpmTests: XCTestCase {
         XCTAssertTrue(f.requests.isEmpty, "Never leak private package names to the public npm API")
     }
 
+    func testOlderNpmCandidatesStayOutOfUpdatesInBothPrefixes() async throws {
+        let f = try InstallationFixture()
+        let npm = try f.executable("npm")
+        let primary = f.home.appendingPathComponent(".npm-global")
+        let other = f.system.appendingPathComponent("usr/local")
+        for root in [primary, other] {
+            try f.object(
+                root.appendingPathComponent("lib/node_modules/tslint/package.json"),
+                ["name": "tslint", "version": "6.1.3"])
+        }
+        f.response(npm, ["prefix", "-g"], primary.path)
+        f.response(
+            npm, ["outdated", "--global", "--prefix", other.path, "--json"],
+            #"{"tslint":{"current":"6.1.3","latest":"5.20.1"}}"#, status: 1)
+        let staleScan = OutdatedPackage(
+            manager: .npm, name: "tslint", installed: "5.0.0", latest: "5.20.1", kind: "global", extra: "")
+        let report = ManagerReport(manager: .npm, status: .ok, message: "")
+        let result = await InstallationDiscovery(environment: f.environment).scan(
+            [.npm], existing: ScanResult(reports: [report], packages: [staleScan]))
+
+        XCTAssertTrue(result.packages.isEmpty)
+        XCTAssertEqual(result.installations.map(\.version), ["6.1.3", "6.1.3"])
+        XCTAssertEqual(result.installations.compactMap(\.latest), ["6.1.3", "6.1.3"])
+    }
+
     func testMissingNpmStillInventoriesLeftoversWithoutAnUpdater() async throws {
         let f = try InstallationFixture()
         try f.object(
@@ -42,6 +67,45 @@ final class InstallationNpmTests: XCTestCase {
         XCTAssertEqual(result.installations.map(\.name), ["old"])
         XCTAssertNil(result.installations.first?.reference.update)
         XCTAssertEqual(result.reports.first?.status, .error)
+    }
+
+    func testOtherPrefixIsActiveOnlyWhenPATHSelectsItsExactCommand() async throws {
+        let f = try InstallationFixture()
+        let npm = try f.executable("npm")
+        let root = f.system.appendingPathComponent("opt/homebrew")
+        let bin = root.appendingPathComponent("bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let manifests: [(String, Any)] = [
+            ("selected", "cli.js"), ("shadowed", ["shadowed": "cli.js"]), ("orphan", ["orphan": "cli.js"]),
+        ]
+        for (name, commands) in manifests {
+            let package = root.appendingPathComponent("lib/node_modules/@scope/\(name)")
+            try f.object(
+                package.appendingPathComponent("package.json"),
+                ["name": "@scope/\(name)", "version": "1.0", "bin": commands])
+            let target = try f.file(package.appendingPathComponent("cli.js"), "#!/bin/sh\nexit 0\n")
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: target.path)
+            let destination = name == "orphan" ? URL(fileURLWithPath: npm) : target
+            try FileManager.default.createSymbolicLink(
+                at: bin.appendingPathComponent(name), withDestinationURL: destination)
+        }
+        try f.executable("shadowed")
+        f.response(npm, ["prefix", "-g"], f.home.path)
+        f.response(npm, ["outdated", "--global", "--prefix", root.path, "--json"], "{}")
+
+        let withoutPATH = await InstallationDiscovery(environment: f.environment).scan([.npm])
+        XCTAssertEqual(withoutPATH.installations.first { $0.name == "@scope/selected" }?.state, .inactive)
+
+        f.variables["PATH"] = f.home.appendingPathComponent("bin").path + ":" + bin.path
+        let withPATH = await InstallationDiscovery(environment: f.environment).scan([.npm])
+        let items = Dictionary(uniqueKeysWithValues: withPATH.installations.map { ($0.name, $0) })
+        let selected = try XCTUnwrap(items["@scope/selected"])
+        XCTAssertEqual(selected.state, .active)
+        XCTAssertFalse(selected.requiresReview)
+        XCTAssertFalse(selected.reference.isDefault)
+        XCTAssertTrue(selected.package.manualOnly)
+        XCTAssertEqual(items["@scope/shadowed"]?.state, .inactive)
+        XCTAssertEqual(items["@scope/orphan"]?.state, .orphaned, "A link to a different package does not count")
     }
 
     func testFailedRegistryAndOrphanedCommandStayVisibleWithoutFalseLatest() async throws {

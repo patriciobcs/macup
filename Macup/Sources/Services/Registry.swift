@@ -66,14 +66,18 @@ actor Registry {
 
     private func resolve(_ input: OutdatedPackage) async -> OutdatedPackage? {
         // Scoped discovery is authoritative for private sources, build numbers and native checks.
-        if let installation = input.installation, installation.publicPackage != true { return input }
+        if let installation = input.installation, installation.publicPackage != true {
+            return input.isNpmAlreadyCurrent ? nil : input
+        }
         var pkg = input
         if pkg.needsLatest {
             guard let latest = await latestVersion(for: pkg) else { return nil }
             pkg.latest = latest
         }
         // Whatever the source, only a strictly newer version is an update.
-        if pkg.installation == nil, pkg.installed != "?", !Version.isNewer(pkg.latest, than: pkg.installed) {
+        if pkg.isNpmAlreadyCurrent
+            || (pkg.installation == nil && pkg.installed != "?" && !Version.isNewer(pkg.latest, than: pkg.installed))
+        {
             return nil
         }
         requestFailed = false

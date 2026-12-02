@@ -79,8 +79,90 @@ final class InstallationAppTests: XCTestCase {
                 ["tag_name": "cli-v99.0.0"], ["tag_name": "desktop-v2.0.0"],
                 ["tag_name": "desktop-v3.0.0", "prerelease": true],
             ])
-        let result = await InstallationDiscovery(environment: f.environment).scan([.apps])
+        var environment = f.environment
+        environment.resolveRedirect = { url in
+            XCTFail("A shared repository must not use a single latest release: \(url)")
+            return url
+        }
+        let result = await InstallationDiscovery(environment: environment).scan([.apps])
         XCTAssertEqual(result.packages.first?.latest, "2.0.0")
+    }
+
+    func testGitHubLatestReleaseUsesPublicRedirectWithoutREST() async throws {
+        let f = try InstallationFixture()
+        let app = try f.app("Electron")
+        try f.file(
+            app.appendingPathComponent("Contents/Resources/app-update.yml"),
+            "provider: github\nowner: vendor\nrepo: client\n")
+        let release = try XCTUnwrap(URL(string: "https://github.com/Vendor/Client/releases/tag/v2.0.0"))
+        var environment = f.environment
+        environment.resolveRedirect = { url in
+            XCTAssertEqual(url.absoluteString, "https://github.com/vendor/client/releases/latest")
+            return release
+        }
+        let result = await InstallationDiscovery(environment: environment).scan([.apps])
+        XCTAssertEqual(result.packages.first?.latest, "2.0.0")
+        XCTAssertTrue(f.requests.isEmpty)
+    }
+
+    func testGitHubLatestRejectsUnrelatedAndPreviewTagsAndFallsBackToREST() async throws {
+        let f = try InstallationFixture()
+        let app = try f.app("Electron")
+        try f.file(
+            app.appendingPathComponent("Contents/Resources/app-update.yml"),
+            "provider: github\nowner: vendor\nrepo: client\n")
+        let api = "https://api.github.com/repos/vendor/client/releases?per_page=30"
+        try f.json(api, [["tag_name": "v2.0.0"]])
+        let invalidTargets = [
+            "https://github.com/vendor/other/releases/tag/v9.0.0",
+            "https://github.com/vendor/client/releases/tag/v9.0.0-beta.1",
+            "https://other.example/vendor/client/releases/tag/v9.0.0",
+            "https://github.com/vendor/client/releases/latest",
+        ]
+        for target in invalidTargets {
+            let redirect = try XCTUnwrap(URL(string: target))
+            var environment = f.environment
+            environment.resolveRedirect = { _ in redirect }
+            let result = await InstallationDiscovery(environment: environment).scan([.apps])
+            XCTAssertEqual(result.packages.first?.latest, "2.0.0", target)
+        }
+        XCTAssertEqual(f.requests, Array(repeating: api, count: invalidTargets.count))
+    }
+
+    func testInstalledElectronManifestTakesPriorityOverCatalogAndCanFallBack() async throws {
+        let f = try InstallationFixture()
+        let app = try f.app("Electron")
+        let catalog = f.root.appendingPathComponent("catalog.json")
+        try f.object(catalog, [["bundleID": "test.Electron", "github": "vendor/client", "tagPrefix": "desktop-v"]])
+        f.variables["MACUP_APP_CATALOG"] = catalog.path
+        try f.file(
+            app.appendingPathComponent("Contents/Resources/app-update.yml"),
+            "provider: generic\nurl: https://vendor.example/releases\n")
+        let manifest = "https://vendor.example/releases/latest-mac.yml"
+        let api = "https://api.github.com/repos/vendor/client/releases?per_page=30"
+        try f.json(api, [["tag_name": "cli-v9.0.0"], ["tag_name": "desktop-v2.0.0"]])
+
+        let fallback = await InstallationDiscovery(environment: f.environment).scan([.apps])
+        XCTAssertEqual(fallback.packages.first?.latest, "2.0.0")
+        XCTAssertEqual(f.requests, [manifest, api])
+
+        f.feed(manifest, "version: 2.1.0")
+        let native = await InstallationDiscovery(environment: f.environment).scan([.apps])
+        XCTAssertEqual(native.packages.first?.latest, "2.1.0")
+        XCTAssertEqual(f.requests, [manifest, api, manifest])
+    }
+
+    func testGitHubRateLimitIsDistinguishedFromOtherHTTPFailures() throws {
+        let api = try XCTUnwrap(URL(string: "https://api.github.com/repos/vendor/client/releases"))
+        let rateLimit = try XCTUnwrap(
+            HTTPURLResponse(url: api, statusCode: 403, httpVersion: nil, headerFields: ["X-RateLimit-Remaining": "0"]))
+        XCTAssertThrowsError(try DiscoveryEnvironment.validateMetadataResponse(rateLimit, size: 0)) { error in
+            XCTAssertEqual(error.localizedDescription, "GitHub API rate limit reached. Check again later.")
+        }
+        let forbidden = try XCTUnwrap(HTTPURLResponse(url: api, statusCode: 403, httpVersion: nil, headerFields: nil))
+        XCTAssertThrowsError(try DiscoveryEnvironment.validateMetadataResponse(forbidden, size: 0)) { error in
+            XCTAssertEqual(error.localizedDescription, "api.github.com returned HTTP 403")
+        }
     }
 
     func testElectronGenericAndUnsafeFeedURLs() async throws {

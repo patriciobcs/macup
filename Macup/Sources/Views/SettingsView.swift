@@ -46,7 +46,15 @@ struct SettingsView: View {
             Section("General") {
                 Toggle("Launch at login", isOn: $settings.launchAtLogin)
                 Toggle("Notify when updates become ready", isOn: $settings.notificationsEnabled)
-                Toggle("Show the number of updates in the menu bar", isOn: $settings.showMenuBarCount)
+                Toggle("Show the ready update count in the menu bar", isOn: $settings.showMenuBarCount)
+                LabeledContent("Update lists") {
+                    Picker("Update lists", selection: $settings.combineUpdateLists) {
+                        Text("Separate").tag(false)
+                        Text("Together").tag(true)
+                    }
+                    .pickerStyle(.segmented).labelsHidden().fixedSize()
+                }
+                .help("Choose whether manual updates appear in their own list or alongside regular updates.")
                 Toggle("Include Homebrew apps that update themselves", isOn: $settings.brewGreedy)
                 Toggle(isOn: $settings.showMacOSUpdates) {
                     VStack(alignment: .leading, spacing: 2) {

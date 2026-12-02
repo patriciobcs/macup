@@ -3,26 +3,38 @@ import SwiftUI
 
 struct MainWindowView: View {
     @Environment(UpdateStore.self) private var store
-    @State private var showInstallations = false
+    @Environment(\.openWindow) private var openWindow
+    @Binding var installationScope: InstallationsView.Scope
+    @Binding var updateScope: UpdatesView.Scope
+
+    init(
+        installationScope: Binding<InstallationsView.Scope> = .constant(.all),
+        updateScope: Binding<UpdatesView.Scope> = .constant(.updates)
+    ) {
+        _installationScope = installationScope
+        _updateScope = updateScope
+    }
 
     var body: some View {
         HSplitView {
-            UpdatesView()
+            UpdatesView(scope: $updateScope)
                 .frame(minWidth: 340, idealWidth: 400, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             HistoryView()
                 .frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .toolbar {
             ToolbarItem {
+                let count = store.pendingInstallationReviews.count
                 Button {
-                    showInstallations = true
+                    installationScope = count > 0 ? .review : .all
+                    openWindow(id: "installations")
                 } label: {
-                    Label("Installations", systemImage: "square.stack.3d.up")
+                    Label(count > 0 ? store.reviewCopiesTitle : "Installations", systemImage: "square.stack.3d.up")
+                        .labelStyle(.titleAndIcon)
                 }
             }
             ToolbarItem { SettingsLink { Label("Settings", systemImage: "gearshape") } }
         }
-        .sheet(isPresented: $showInstallations) { InstallationsView().environment(store) }
     }
 }
 
@@ -57,19 +69,20 @@ struct HistoryView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("History").font(.headline)
+                Text("History").fontWeight(.semibold)
                 let failed = store.failures.count
                 if failed > 0 {
-                    Text("^[\(failed) failure](inflect: true)").font(.caption).foregroundStyle(.red)
+                    Text("^[\(failed) failure](inflect: true)").font(.callout).foregroundStyle(.red)
                 }
                 Spacer()
                 Button("Clear") { store.history.clear() }
-                    .controlSize(.small).disabled(store.history.records.isEmpty)
+                    .disabled(store.history.records.isEmpty)
             }
             .padding(.horizontal, 12).frame(height: 44)
             Divider()
             content
         }
+        .font(.body)
     }
 
     @ViewBuilder private var content: some View {
@@ -83,7 +96,7 @@ struct HistoryView: View {
                         RunningRow(expanded: $liveExpanded)
                     }
                     ForEach(days, id: \.title) { day in
-                        Section(day.title) {
+                        Section {
                             ForEach(day.records) { record in
                                 HistoryRow(
                                     record: record, expanded: expanded.contains(record.id),
@@ -91,6 +104,8 @@ struct HistoryView: View {
                                 )
                                 .id(record.id)
                             }
+                        } header: {
+                            Text(day.title).font(.body.weight(.semibold))
                         }
                     }
                 }
@@ -131,13 +146,13 @@ struct RunningRow: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(store.activityTitle).font(.body)
                     if let detail = store.activityDetail {
-                        Text(detail).font(.caption).foregroundStyle(.secondary)
+                        Text(detail).font(.callout).foregroundStyle(.secondary)
                     }
                 }
                 Spacer()
                 if !store.log.isEmpty {
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        .font(.callout.weight(.semibold)).foregroundStyle(.secondary)
                 }
             }
             .contentShape(Rectangle())
@@ -153,7 +168,6 @@ struct RunningRow: View {
                             copied = false
                         }
                     }
-                    .controlSize(.small)
                 }
                 LogTextView(text: store.log, revealMarker: store.revealMarker, revealCount: store.revealCount)
                     .frame(height: 240)
@@ -182,11 +196,11 @@ struct HistoryRow: View {
             if expanded, let output {
                 HStack(spacing: 8) {
                     Spacer()
-                    Button("Copy Output") { Support.copy(output) }.controlSize(.small)
+                    Button("Copy Output") { Support.copy(output) }
                 }
                 ScrollView {
                     Text(output)
-                        .font(.caption.monospaced()).textSelection(.enabled)
+                        .font(.callout.monospaced()).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(8)
                 }
                 .frame(maxHeight: 220)
@@ -204,20 +218,20 @@ struct HistoryRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(r.title).font(.body)
                 if !r.detail.isEmpty {
-                    Text(firstLine(r.detail)).font(.caption).foregroundStyle(r.succeeded ? Color.secondary : Color.red)
+                    Text(firstLine(r.detail)).font(.callout).foregroundStyle(r.succeeded ? Color.secondary : Color.red)
                         .lineLimit(2)
                 }
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 1) {
-                Text(r.manager.title).font(.caption).foregroundStyle(.secondary)
+                Text(r.manager.title).font(.callout).foregroundStyle(.secondary)
                 Text(r.date, format: .dateTime.day().month(.abbreviated).hour().minute())
-                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    .font(.callout).foregroundStyle(.secondary).monospacedDigit()
             }
             // Output is kept for a week, so older entries have nothing to show.
             if output != nil {
                 Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    .font(.callout.weight(.semibold)).foregroundStyle(.secondary)
             }
         }
         // The whole row, not just the arrow: a one-line target on the right edge is a poor thing to

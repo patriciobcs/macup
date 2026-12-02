@@ -4,6 +4,8 @@ struct MacupApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var store = UpdateStore.shared
     @State private var settings = Preferences.shared
+    @State private var installationScope: InstallationsView.Scope = .all
+    @State private var updateScope: UpdatesView.Scope = .updates
 
     init() {
         if !AutomatedRun.isActive { UpdateStore.shared.start() }
@@ -11,20 +13,26 @@ struct MacupApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            MenuBarPanel()
+            MenuBarPanel(installationScope: $installationScope, updateScope: $updateScope)
                 .environment(store)
                 .environment(settings)
         } label: {
-            MenuBarLabel(updates: store.badgeCount, showCount: settings.showMenuBarCount)
+            MenuBarLabel(updates: store.primaryUpdateList.readyCount, showCount: settings.showMenuBarCount)
         }
         .menuBarExtraStyle(.window)
 
         Window("MacUp", id: "main") {
-            MainWindowView()
+            MainWindowView(installationScope: $installationScope, updateScope: $updateScope)
                 .environment(store)
                 .environment(settings)
         }
         .defaultSize(width: 760, height: 520)
+
+        Window("Installations", id: "installations") {
+            InstallationsView(scope: $installationScope)
+                .environment(store)
+        }
+        .defaultSize(width: 900, height: 620)
 
         Settings {
             SettingsView()
@@ -85,7 +93,7 @@ struct MenuBarLabel: View {
 
     var body: some View {
         HStack(spacing: 3) {
-            // Outline when everything is current, filled when updates are waiting.
+            // Fill the icon when the menu bar list has updates ready.
             // An NSImage template symbol keeps the exact point size; SwiftUI's Image scales status item glyphs down.
             Image(nsImage: Self.symbol(updates > 0 ? "arrow.up.circle.fill" : "arrow.up.circle"))
             if updates > 0 && showCount {
@@ -95,7 +103,7 @@ struct MenuBarLabel: View {
             }
         }
         .id(redraws)
-        .help(updates == 0 ? "Everything is up to date" : "\(updates) updates ready")
+        .help(updates == 0 ? "No updates ready" : "\(updates) update\(updates == 1 ? "" : "s") ready")
         .onReceive(Self.screensChanged) { _ in redraws += 1 }
         .onReceive(Self.didWake) { _ in redraws += 1 }
         .onReceive(Self.screensDidWake) { _ in redraws += 1 }

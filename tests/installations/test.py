@@ -8,6 +8,7 @@ Needs the npm registry. Lifecycle scripts, audit and update notifications are di
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -47,6 +48,10 @@ def main():
         def version(prefix):
             return json.loads((prefix / "lib/node_modules/is-odd/package.json").read_text())["version"]
 
+        def preview_prefix(output):
+            words = shlex.split(output)
+            return Path(words[words.index("--prefix") + 1]).resolve()
+
         try:
             for prefix in [active, other]:
                 run([npm, "install", "--global", "--prefix", prefix, "is-odd@2.0.0", "--ignore-scripts"])
@@ -54,7 +59,15 @@ def main():
             copies = [item for item in inventory if item["name"] == "is-odd"]
             assert len(copies) == 2 and len({item["id"] for item in copies}) == 2, copies
             selected = next(item for item in copies if Path(item["path"]).resolve().is_relative_to(active))
+            review = next(item for item in copies if item["id"] != selected["id"])
+            assert selected["state"] == "active" and review["state"] == "inactive", copies
             print("PASS real discovery distinguishes two npm prefixes", flush=True)
+            status = json.loads(run([app, "status", "--json"]))
+            updates = {item.get("id") for item in status["ready"] + status["waiting"]}
+            assert selected["id"] in updates and review["id"] not in updates, status
+            preview = run([app, "upgrade", "--now", "--installation=" + review["id"], "--dry-run"])
+            assert preview_prefix(preview) == other and version(other) == "2.0.0", preview
+            print("PASS review copy is absent from updates and still has an explicit updater", flush=True)
             run([app, "upgrade", "--now", "--installation=is-odd", "--dry-run"], expected=64)
             preview = run([app, "upgrade", "--now", "--installation=" + selected["id"], "--dry-run"])
             assert active.name in preview and "--prefix" in preview and version(active) == version(other) == "2.0.0", preview
@@ -67,11 +80,14 @@ def main():
             inventory = json.loads(run([app, "inventory", "npm", "--json"]))["installations"]
             assert next(item for item in inventory if item["id"] == selected["id"])["version"] == version(active)
             print("PASS rescan and persisted history agree with the installed version", flush=True)
-            preview = run([app, "remove", selected["id"], "--dry-run"])
-            assert active.name in preview and "--prefix" in preview and version(active) != "2.0.0"
-            run([app, "remove", selected["id"]])
-            assert not (active / "lib/node_modules/is-odd").exists() and version(other) == "2.0.0"
-            print("PASS real removal leaves the other prefix intact", flush=True)
+            current = version(active)
+            preview = run([app, "remove", review["id"], "--dry-run"])
+            assert preview_prefix(preview) == other and version(other) == "2.0.0", preview
+            run([app, "remove", review["id"]])
+            assert not (other / "lib/node_modules/is-odd").exists() and version(active) == current
+            inventory = json.loads(run([app, "inventory", "npm", "--json"]))["installations"]
+            assert not any(item["id"] == review["id"] for item in inventory), inventory
+            print("PASS removing the review copy leaves the active prefix intact", flush=True)
         finally:
             subprocess.run(["/usr/bin/defaults", "delete", suite], capture_output=True)
 

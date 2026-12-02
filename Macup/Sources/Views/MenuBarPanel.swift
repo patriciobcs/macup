@@ -6,22 +6,35 @@ struct MenuBarPanel: View {
     @Environment(UpdateStore.self) private var store
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
+    @Binding var installationScope: InstallationsView.Scope
+    @Binding var updateScope: UpdatesView.Scope
     @State private var showWaiting = false
 
+    init(
+        installationScope: Binding<InstallationsView.Scope> = .constant(.all),
+        updateScope: Binding<UpdatesView.Scope> = .constant(.updates)
+    ) {
+        _installationScope = installationScope
+        _updateScope = updateScope
+    }
+
     var body: some View {
-        let eligible = store.eligible
-        let waiting = store.waiting
+        let primary = store.primaryUpdateList
         VStack(alignment: .leading, spacing: 0) {
-            header
-            if let cask = store.selfCaskUpdate { appUpdateRow(cask) }
-            if eligible.isEmpty && waiting.isEmpty {
-                allGood
+            header(readyCount: primary.readyCount)
+            if let cask = primary.selfUpdate { appUpdateRow(cask) }
+            if primary.ready.isEmpty && primary.waiting.isEmpty {
+                if store.updatableCount == 0 && store.individualUpdateCount == 0 && !store.isScanning
+                    && !store.hasScanProblems
+                {
+                    allGood
+                }
             } else {
-                list(eligible: eligible, waiting: waiting)
+                list(eligible: primary.ready, waiting: primary.waiting)
             }
             notices
             PanelDivider()
-            footer(eligibleCount: eligible.count)
+            footer
         }
         .padding(.vertical, 6)
         .frame(width: 320)
@@ -29,24 +42,20 @@ struct MenuBarPanel: View {
 
     // MARK: Header
 
-    private var header: some View {
-        HStack(alignment: .center) {
+    private func header(readyCount: Int) -> some View {
+        let batchCount = store.updatableCount
+        let buttonTitle = batchCount > 0 && batchCount < readyCount ? "Update All (\(batchCount))" : "Update All"
+        return HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.headline)
-                Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                Text(title(readyCount: readyCount)).font(.headline)
+                Text(subtitle(readyCount: readyCount)).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
             HStack(spacing: 10) {
-                if store.updatableCount > 0 {
-                    Button {
-                        Task { await store.upgradeAllEligible() }
-                    } label: {
-                        Image(systemName: "arrow.up.circle.fill").font(.title3)
-                    }
-                    .buttonStyle(.borderless).disabled(store.isUpgradingAnything)
-                    .accessibilityLabel("Update all")
-                    .help(store.isUpgradingAnything ? "Updating…" : "Update all \(store.updatableCount)")
+                Button(buttonTitle) {
+                    Task { await store.upgradeAllEligible() }
                 }
+                .controlSize(.small).disabled(!store.canUpdateAll).help(store.updateAllHelp)
                 if store.isScanning {
                     ProgressView().controlSize(.small)
                 } else {
@@ -62,23 +71,23 @@ struct MenuBarPanel: View {
         .padding(.horizontal, 14).padding(.top, 6).padding(.bottom, 8)
     }
 
-    private var title: String {
-        if store.isScanning && store.packages.isEmpty { return "Checking for updates…" }
-        let n = store.badgeCount
-        if n == 0 { return "Up to date" }
+    private func title(readyCount n: Int) -> String {
+        if n == 0 && store.isScanning { return "Checking for updates…" }
+        if n == 0 { return "No batch updates ready" }
         return "\(n) update\(n == 1 ? "" : "s") ready"
     }
 
-    private var subtitle: String {
+    private func subtitle(readyCount: Int) -> String {
         if store.isScanning { return "Scanning package managers…" }
-        if store.individualUpdateCount > 0 { return "\(store.individualUpdateCount) require individual action" }
+        if readyCount > 0 && store.updatableCount == 0 { return "Manual updates only" }
         if let last = store.lastScan { return "Checked \(last.formatted(.relative(presentation: .named)))" }
         return "Not checked yet"
     }
 
     /// Homebrew installs: MacUp's own cask is outdated. Upgrading it relaunches the app.
     private func appUpdateRow(_ cask: OutdatedPackage) -> some View {
-        VStack(spacing: 0) {
+        let inTerminal = store.updatesInTerminal(cask)
+        return VStack(spacing: 0) {
             PanelDivider()
             Button {
                 Task { await store.upgrade(cask) }
@@ -87,14 +96,19 @@ struct MenuBarPanel: View {
                     IconCircle(symbol: "shippingbox.fill", tint: .accentColor)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("MacUp \(cask.latest) is available").font(.body)
-                        Text("You have \(store.appVersion). Updates with Homebrew and relaunches.").font(.caption)
-                            .foregroundStyle(.secondary)
+                        Text(
+                            inTerminal
+                                ? "Manual update in Terminal"
+                                : "You have \(store.appVersion). Updates with Homebrew and relaunches."
+                        )
+                        .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
                     if store.isUpgrading(cask) {
                         ProgressView().controlSize(.small)
                     } else {
-                        Image(systemName: "arrow.up.circle").font(.title3).foregroundStyle(.secondary)
+                        Image(systemName: inTerminal ? "terminal" : "arrow.up.circle")
+                            .font(.title3).foregroundStyle(.secondary)
                     }
                 }
                 // No horizontal padding: MenuRowStyle already insets by 4 + 10, which is the 14 the
@@ -198,8 +212,31 @@ struct MenuBarPanel: View {
 
     // MARK: Footer
 
-    private func footer(eligibleCount: Int) -> some View {
+    private var footer: some View {
         VStack(spacing: 0) {
+            let showManualLink = !store.settings.combineUpdateLists && store.individualUpdateCount > 0
+            if showManualLink {
+                Button {
+                    updateScope = .manual
+                    openWindow(id: "main")
+                    NSApp.activate(ignoringOtherApps: true)
+                } label: {
+                    Text(store.manualUpdatesTitle)
+                }
+                .buttonStyle(MenuRowStyle())
+            }
+            let count = store.pendingInstallationReviews.count
+            if count > 0 {
+                Button {
+                    installationScope = .review
+                    openWindow(id: "installations")
+                    NSApp.activate(ignoringOtherApps: true)
+                } label: {
+                    Text(store.reviewCopiesTitle)
+                }
+                .buttonStyle(MenuRowStyle())
+            }
+            if showManualLink || count > 0 { PanelDivider() }
             Button {
                 NSApp.activate(ignoringOtherApps: true)
                 openSettings()
@@ -208,6 +245,7 @@ struct MenuBarPanel: View {
             }
             .buttonStyle(MenuRowStyle())
             Button {
+                updateScope = .updates
                 openWindow(id: "main")
                 NSApp.activate(ignoringOtherApps: true)
             } label: {
@@ -226,7 +264,7 @@ struct MenuBarPanel: View {
 
 // MARK: - Pieces
 
-/// One package: circular manager icon, name, version line, age and a single action.
+/// One package: circular manager icon, name, version line, age and actions.
 struct PanelRow: View {
     @Environment(UpdateStore.self) private var store
     @Environment(\.openWindow) private var openWindow
@@ -239,13 +277,19 @@ struct PanelRow: View {
                 symbol: pkg.isSecurity ? "exclamationmark.shield.fill" : pkg.manager.symbol,
                 tint: pkg.isSecurity ? .red : (dimmed ? .gray : .accentColor))
             VStack(alignment: .leading, spacing: 1) {
-                Text(pkg.name).font(.body).lineLimit(1)
+                HStack(spacing: 5) {
+                    Text(pkg.name).font(.body).lineLimit(1)
+                    if store.settings.combineUpdateLists && !store.canBatchUpdate(pkg) {
+                        Text("Manual").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 Text("\(pkg.installed) → \(pkg.latest) · \(ageText)\(updatedText)\(pkg.isSystem ? " · macOS" : "")")
                     .font(.caption).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
             }
             .help(DateText.tooltip(for: pkg, referenceDate: store.referenceDate(of: pkg)))
             Spacer(minLength: 6)
             trailing
+            IgnoreUpdateButton(pkg: pkg, compact: true)
         }
         .padding(.horizontal, 14).padding(.vertical, 5)
         .opacity(dimmed ? 0.6 : 1)

@@ -176,6 +176,10 @@ struct OutdatedPackage: Identifiable, Equatable, Codable, Hashable {
     var needsAdmin: Bool { manager == .brew && extra == "admin" }
     var isSecurity: Bool { !advisories.isEmpty }
     var needsLatest: Bool { latest == "?" }
+    /// npm can report an older release as "latest" when choosing among deprecated versions.
+    var isNpmAlreadyCurrent: Bool {
+        manager == .npm && installed != "?" && !needsLatest && !Version.isNewer(latest, than: installed)
+    }
 
     /// The identifier passed to the upgrade script: mas uses App Store ids and Go uses the main package's
     /// import path, both carried in `extra`.

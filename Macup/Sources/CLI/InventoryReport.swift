@@ -19,7 +19,7 @@ struct InventoryReport: Encodable {
 
     init(items: [InstalledItem], checkedAt: Date?) {
         self.checkedAt = checkedAt
-        installations = InstallationList.filtered(items, query: "", needsReview: false).map {
+        installations = InstallationList.filtered(items, query: "").map {
             Item(
                 id: $0.package.id, manager: $0.manager.rawValue, name: $0.name, version: $0.version,
                 path: $0.reference.path, owner: $0.reference.owner, state: $0.state.rawValue,

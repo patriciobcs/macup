@@ -6,13 +6,14 @@ import UserNotifications
 /// prompt, the shapes of log markers and error summaries, and what is written to disk. Kept apart so
 /// UpdateStore itself stays about the state and what changes it.
 extension UpdateStore {
-    /// Packages minus the ones the user chose to ignore and, by default, the ones macOS owns.
+    /// Day-to-day updates exclude installations that belong in review, including saved scan results.
     var visible: [OutdatedPackage] {
         // Packages found before a manager was turned off stay in the list until it is scanned again,
         // so the disabled set is checked here rather than relied on from the last scan.
-        packages.filter {
+        let reviewIDs = Set(installations.filter(\.requiresReview).map { $0.package.id })
+        return packages.filter {
             settings.isEnabled($0.manager) && !settings.ignoredPackages.contains($0.id)
-                && !(settings.hideSystemPackages && $0.isSystem) && !Self.isSelfCask($0)
+                && !(settings.hideSystemPackages && $0.isSystem) && !Self.isSelfCask($0) && !reviewIDs.contains($0.id)
         }
     }
 
@@ -77,10 +78,6 @@ extension UpdateStore {
         visible.filter { !isEligible($0) }
     }
 
-    /// MacUp's own update counts alongside the packages, in the badge and in "Update all".
-    var selfUpdateCount: Int { selfCaskUpdate == nil ? 0 : 1 }
-    var badgeCount: Int { eligible.count + selfUpdateCount }
-
     /// A batch skips items that need an individual selection or handoff.
     func canBatchUpdate(_ pkg: OutdatedPackage) -> Bool {
         !pkg.manualOnly && !pkg.opensExternally && !updatesInTerminal(pkg)
@@ -90,8 +87,41 @@ extension UpdateStore {
         eligible.filter { canBatchUpdate($0) }
     }
 
-    var updatableCount: Int { batchUpdates.count + selfUpdateCount }
-    var individualUpdateCount: Int { eligible.count - batchUpdates.count }
+    var batchWaiting: [OutdatedPackage] { waiting.filter { canBatchUpdate($0) } }
+    var individualUpdates: [OutdatedPackage] { visible.filter { !canBatchUpdate($0) } }
+    var individualSelfUpdate: OutdatedPackage? { selfCaskUpdate.flatMap { canBatchUpdate($0) ? nil : $0 } }
+    var batchSelfUpdate: OutdatedPackage? { selfCaskUpdate.flatMap { canBatchUpdate($0) ? $0 : nil } }
+    var updatableCount: Int { batchUpdates.count + (batchSelfUpdate == nil ? 0 : 1) }
+    var individualUpdateCount: Int { individualUpdates.count + (individualSelfUpdate == nil ? 0 : 1) }
+    var manualUpdatesTitle: String { "Manual Updates (\(individualUpdateCount))" }
+    var canUpdateAll: Bool { updatableCount > 0 && !isUpgradingAnything }
+
+    struct UpdateList {
+        let ready: [OutdatedPackage]
+        let waiting: [OutdatedPackage]
+        let selfUpdate: OutdatedPackage?
+
+        var readyCount: Int { ready.count + (selfUpdate == nil ? 0 : 1) }
+    }
+
+    var primaryUpdateList: UpdateList {
+        settings.combineUpdateLists
+            ? UpdateList(ready: eligible, waiting: waiting, selfUpdate: selfCaskUpdate)
+            : UpdateList(ready: batchUpdates, waiting: batchWaiting, selfUpdate: batchSelfUpdate)
+    }
+
+    var updateAllHelp: String {
+        if isUpgradingAnything { return "An update is in progress" }
+        if updatableCount == 0 { return "No updates ready for Update All" }
+        return "Install all \(updatableCount) ready updates"
+    }
+
+    func individualUpdateReason(_ pkg: OutdatedPackage) -> String? {
+        if updatesInTerminal(pkg) { return terminalUpdateHelp(pkg) }
+        if pkg.opensExternally { return "Opens its own updater" }
+        if pkg.manager == .npm && pkg.manualOnly { return "Updates a separate npm prefix" }
+        return nil
+    }
 
     func batchUpdateTitle(for manager: Manager, items: [OutdatedPackage]) -> String? {
         let count = items.filter { canBatchUpdate($0) }.count
@@ -165,8 +195,8 @@ extension UpdateStore {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "Remove \(pkg.name)?"
-        alert.informativeText =
-            "This uninstalls \(pkg.name) \(pkg.installed) using \(pkg.manager.title). You can install it again later."
+        let detail = "This uninstalls \(pkg.name) \(pkg.installed) using \(pkg.manager.title)."
+        alert.informativeText = pkg.installation.map { "\(detail)\n\n\($0.path)" } ?? detail
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Remove")
         alert.addButton(withTitle: "Cancel")

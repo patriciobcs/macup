@@ -15,12 +15,14 @@ class StubScriptCase: XCTestCase {
         var minAge: Double
         var securityMinAge: Double
         var ignored: Set<String>
+        var keptInstallations: Set<String>
         var hideSystem: Bool
         var showMacOS: Bool
         var disabled: Set<Manager>
         var auto: Bool
         var autoInterval: Double
         var notify: Bool
+        var combineUpdateLists: Bool
     }
     var saved: SavedPreferences?
 
@@ -29,18 +31,22 @@ class StubScriptCase: XCTestCase {
         // tests do not depend on what the person running them has configured.
         saved = SavedPreferences(
             minAge: settings.minAgeHours, securityMinAge: settings.securityMinAgeHours,
-            ignored: settings.ignoredPackages, hideSystem: settings.hideSystemPackages,
+            ignored: settings.ignoredPackages, keptInstallations: settings.keptInstallations,
+            hideSystem: settings.hideSystemPackages,
             showMacOS: settings.showMacOSUpdates, disabled: settings.disabledManagers, auto: settings.autoUpdate,
-            autoInterval: settings.autoUpdateIntervalHours, notify: settings.notificationsEnabled)
+            autoInterval: settings.autoUpdateIntervalHours, notify: settings.notificationsEnabled,
+            combineUpdateLists: settings.combineUpdateLists)
         settings.minAgeHours = 0
         settings.securityMinAgeHours = 0
         settings.ignoredPackages = []
+        settings.keptInstallations = []
         settings.hideSystemPackages = true
         settings.showMacOSUpdates = true
         settings.autoUpdate = false
         settings.autoUpdateIntervalHours = 24
         settings.notificationsEnabled = false
         settings.disabledManagers = []
+        settings.combineUpdateLists = false
         directory = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("macup-flow-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -101,12 +107,14 @@ class StubScriptCase: XCTestCase {
             settings.minAgeHours = saved.minAge
             settings.securityMinAgeHours = saved.securityMinAge
             settings.ignoredPackages = saved.ignored
+            settings.keptInstallations = saved.keptInstallations
             settings.hideSystemPackages = saved.hideSystem
             settings.showMacOSUpdates = saved.showMacOS
             settings.disabledManagers = saved.disabled
             settings.autoUpdate = saved.auto
             settings.autoUpdateIntervalHours = saved.autoInterval
             settings.notificationsEnabled = saved.notify
+            settings.combineUpdateLists = saved.combineUpdateLists
         }
         unsetenv("MACUP_SCRIPT_DIR")
         try? FileManager.default.removeItem(at: directory)

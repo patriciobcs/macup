@@ -98,7 +98,7 @@ final class UpdateStore {
             let saved = try? JSONDecoder.iso.decode(SavedState.self, from: data)
         else { return }
         firstSeen = saved.firstSeen
-        packages = saved.packages
+        packages = saved.packages.filter { !$0.isNpmAlreadyCurrent }
         installations = saved.installations ?? []
         reports = saved.reports
         lastScan = saved.lastScan
@@ -159,7 +159,7 @@ final class UpdateStore {
             }
             var result = try await ScriptRunner.scan(
                 managers: targets, brewGreedy: settings.brewGreedy, onReport: onReport)
-            result.packages = await enrichVisible(result.packages)
+            result.packages = await enrichVisible(result.packages, installations: result.installations)
             merge(result, scanned: targets)
             lastScan = Date()
             clock = Date()
@@ -189,11 +189,16 @@ final class UpdateStore {
         }
     }
 
-    /// Release dates and advisories are looked up only for packages the user can see; hidden system
-    /// packages and ignored ones skip the network entirely.
-    private func enrichVisible(_ packages: [OutdatedPackage]) async -> [OutdatedPackage] {
+    /// Release dates and advisories are looked up for day-to-day updates.
+    private func enrichVisible(
+        _ packages: [OutdatedPackage], installations: [InstalledItem]
+    ) async
+        -> [OutdatedPackage]
+    {
+        let reviewIDs = Set(installations.filter(\.requiresReview).map { $0.package.id })
         let hidden = packages.filter {
             settings.ignoredPackages.contains($0.id) || (settings.hideSystemPackages && $0.isSystem)
+                || reviewIDs.contains($0.id)
         }
         let shown = packages.filter { !hidden.contains($0) }
         return await registry.enrich(shown) + hidden.filter { !$0.needsLatest }
@@ -205,10 +210,11 @@ final class UpdateStore {
         failures = migration.failures
         notified = migration.notified
         let set = Set(scanned)
-        let stillOutdated = Set(result.packages.map(\.id))
+        let stillListed = Set(
+            result.packages.map(\.id) + result.installations.filter(\.requiresReview).map { $0.package.id })
         failures = failures.filter {
             !set.contains(Manager(rawValue: $0.key.split(separator: ":")[0].description)!)
-                || stillOutdated.contains($0.key)
+                || stillListed.contains($0.key)
         }
         reports = (reports.filter { !set.contains($0.manager) } + result.reports)
             .sorted { Manager.allCases.firstIndex(of: $0.manager)! < Manager.allCases.firstIndex(of: $1.manager)! }
@@ -243,10 +249,13 @@ final class UpdateStore {
     }
 
     func upgradeAllEligible() async {
+        guard canUpdateAll else { return }
         await upgradeAll(managers: Manager.allCases)
         // Last: updating MacUp replaces the running app, which would cut the batch short. Quietly: the
         // batch was about packages, so finding MacUp already current is not worth a window.
-        await updateSelf(quiet: true)
+        if installSource == .direct || batchSelfUpdate != nil {
+            await updateSelf(quiet: true)
+        }
     }
 
     /// One package at a time, each leaving the list once it succeeds, then a rescan per manager. What is

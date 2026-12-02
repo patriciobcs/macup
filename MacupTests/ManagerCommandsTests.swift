@@ -273,7 +273,7 @@ final class PreferencesRoundTripTests: XCTestCase {
             "ignored": settings.ignoredPackages, "hideSystem": settings.hideSystemPackages,
             "macos": settings.showMacOSUpdates,
             "onboarded": settings.hasOnboarded, "count": settings.showMenuBarCount,
-            "overrides": settings.commandOverrides,
+            "overrides": settings.commandOverrides, "combineUpdateLists": settings.combineUpdateLists,
         ]
     }
 
@@ -292,6 +292,7 @@ final class PreferencesRoundTripTests: XCTestCase {
         settings.hasOnboarded = saved["onboarded"] as? Bool ?? false
         settings.showMenuBarCount = saved["count"] as? Bool ?? true
         settings.commandOverrides = saved["overrides"] as? [String: String] ?? [:]
+        settings.combineUpdateLists = saved["combineUpdateLists"] as? Bool ?? true
     }
 
     func testEverySettingIsWrittenWhereItCanBeReadBack() {
@@ -309,6 +310,7 @@ final class PreferencesRoundTripTests: XCTestCase {
         settings.showMacOSUpdates = true
         settings.hasOnboarded = true
         settings.showMenuBarCount = false
+        settings.combineUpdateLists = true
         settings.disabledManagers = [.npm, .brew]
         settings.ignoredPackages = ["npm:left-pad"]
         settings.commandOverrides = ["check_npm": "npm outdated -g --json --depth=0"]
@@ -324,6 +326,7 @@ final class PreferencesRoundTripTests: XCTestCase {
         XCTAssertTrue(d.bool(forKey: "showMacOSUpdates"))
         XCTAssertTrue(d.bool(forKey: "hasOnboarded"))
         XCTAssertFalse(d.bool(forKey: "showMenuBarCount"))
+        XCTAssertTrue(d.bool(forKey: "combineUpdateLists"))
         XCTAssertEqual(d.stringArray(forKey: "disabledManagers"), ["brew", "npm"], "stored sorted")
         XCTAssertEqual(d.stringArray(forKey: "ignoredPackages"), ["npm:left-pad"])
         XCTAssertEqual(
@@ -350,6 +353,7 @@ final class PreferencesRoundTripTests: XCTestCase {
         XCTAssertFalse(fresh.showMacOSUpdates, "System Settings already announces these")
         XCTAssertFalse(fresh.enabledManagers.contains(.macos), "so they are not even checked")
         XCTAssertTrue(fresh.showMenuBarCount)
+        XCTAssertTrue(fresh.combineUpdateLists)
         XCTAssertFalse(fresh.hasOnboarded)
         XCTAssertEqual(fresh.disabledManagers, [], "every other manager found is used")
         XCTAssertEqual(fresh.ignoredPackages, [])
@@ -367,6 +371,7 @@ final class PreferencesRoundTripTests: XCTestCase {
         first.ignoredPackages = ["npm:left-pad"]
         first.commandOverrides = ["check_npm": "npm outdated -g --json --depth=0"]
         first.hideSystemPackages = false
+        first.combineUpdateLists = false
 
         let relaunched = Preferences(defaults: suite)
         XCTAssertEqual(relaunched.minAgeHours, 12)
@@ -374,6 +379,7 @@ final class PreferencesRoundTripTests: XCTestCase {
         XCTAssertEqual(relaunched.ignoredPackages, ["npm:left-pad"])
         XCTAssertEqual(relaunched.commandOverrides, ["check_npm": "npm outdated -g --json --depth=0"])
         XCTAssertFalse(relaunched.hideSystemPackages)
+        XCTAssertFalse(relaunched.combineUpdateLists)
     }
 
     func testAManagerThatNoLongerExistsIsDroppedOnRead() throws {

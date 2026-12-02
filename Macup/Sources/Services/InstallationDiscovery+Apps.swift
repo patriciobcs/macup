@@ -161,10 +161,8 @@ extension InstallationDiscovery {
                     }
                     item.note = "Vendor appcast; installation stays with the app's own updater"
                 }
-            } else if let repo = provider?.github {
-                item.latest = try await githubVersion(repo, prefix: provider?.tagPrefix)
-            } else if let release = try await electronVersion(item.reference.path) {
-                item.latest = release
+            } else {
+                item.latest = try await desktopVersion(item.reference.path, provider: provider)
             }
         } catch {
             item.note = "Could not check the vendor feed: \(error.localizedDescription)"
@@ -177,36 +175,74 @@ extension InstallationDiscovery {
         guard repository.range(of: #"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"#, options: .regularExpression) != nil else {
             throw DiscoveryError.invalid("Invalid GitHub release repository")
         }
+        // The public latest release is sufficient for version-only tags. Shared repositories still
+        // need the API to find releases for the correct product.
+        if prefix == nil, let resolve = environment.resolveRedirect,
+            let latest = try? await githubLatestVersion(repository, resolve: resolve)
+        {
+            return latest
+        }
         let releases =
             try await json("https://api.github.com/repos/\(repository)/releases?per_page=30") as? [[String: Any]] ?? []
         return releases.filter { ($0["prerelease"] as? Bool) != true && ($0["draft"] as? Bool) != true }
             .compactMap { release -> String? in
-                guard let tag = release["tag_name"] as? String, prefix.map({ tag.hasPrefix($0) }) ?? true else {
-                    return nil
-                }
-                if prefix == nil
-                    && tag.range(of: #"^v?\d+(?:\.\d+)+(?:\+[A-Za-z0-9.-]+)?$"#, options: .regularExpression) == nil
-                {
-                    return nil
-                }
-                return version(tag)
+                guard let tag = release["tag_name"] as? String else { return nil }
+                return githubTagVersion(tag, prefix: prefix)
             }.max { Version.compare($0, $1) == .orderedAscending }
     }
 
-    private func electronVersion(_ path: String) async throws -> String? {
+    private func githubLatestVersion(
+        _ repository: String, resolve: DiscoveryEnvironment.RedirectResolver
+    ) async throws -> String? {
+        guard let latest = URL(string: "https://github.com/\(repository)/releases/latest") else { return nil }
+        let release = try await resolve(latest)
+        let parts = release.path.split(separator: "/")
+        guard release.scheme == "https", release.host == "github.com", release.user == nil,
+            release.password == nil, parts.count == 5,
+            "\(parts[0])/\(parts[1])".caseInsensitiveCompare(repository) == .orderedSame,
+            parts[2] == "releases", parts[3] == "tag"
+        else { return nil }
+        return githubTagVersion(String(parts[4]), prefix: nil)
+    }
+
+    private func githubTagVersion(_ tag: String, prefix: String?) -> String? {
+        if let prefix {
+            guard tag.hasPrefix(prefix) else { return nil }
+        } else {
+            guard tag.range(of: #"^v?\d+(?:\.\d+)+(?:\+[A-Za-z0-9.-]+)?$"#, options: .regularExpression) != nil else {
+                return nil
+            }
+        }
+        return version(tag)
+    }
+
+    private func desktopVersion(_ path: String, provider: AppProvider?) async throws -> String? {
         let file = URL(fileURLWithPath: path).appendingPathComponent("Contents/Resources/app-update.yml")
-        guard let yaml = try? String(contentsOf: file, encoding: .utf8) else { return nil }
-        let fields = yamlFields(yaml)
+        let fields = (try? String(contentsOf: file, encoding: .utf8)).map(yamlFields) ?? [:]
+        if fields["provider"] == "generic" {
+            do {
+                if let release = try await genericElectronVersion(fields) { return release }
+            } catch {
+                // The installed app's own updater is authoritative; the catalog is a fallback.
+                if provider?.github == nil { throw error }
+            }
+        }
+        if let repository = provider?.github {
+            return try await githubVersion(repository, prefix: provider?.tagPrefix)
+        }
         if fields["provider"] == "github", let owner = fields["owner"], let repo = fields["repo"] {
             return try await githubVersion("\(owner)/\(repo)", prefix: fields["tagPrefix"])
         }
-        if fields["provider"] == "generic", let base = fields["url"], let url = URL(string: base) {
-            let channel = fields["channel"] ?? "latest"
-            guard channel.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil else { return nil }
-            let manifest = try await text(url.appendingPathComponent("\(channel)-mac.yml").absoluteString)
-            return yamlFields(manifest)["version"]
-        }
         return nil
+    }
+
+    private func genericElectronVersion(_ fields: [String: String]) async throws -> String? {
+        let channel = fields["channel"] ?? "latest"
+        guard let base = fields["url"], let url = URL(string: base),
+            channel.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil
+        else { return nil }
+        let manifest = try await text(url.appendingPathComponent("\(channel)-mac.yml").absoluteString)
+        return yamlFields(manifest)["version"]
     }
 
     func yamlFields(_ text: String) -> [String: String] {

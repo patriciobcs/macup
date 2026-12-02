@@ -52,6 +52,20 @@ final class SelfUpdateTests: StubScriptCase {
         XCTAssertFalse(updatedSelf, "a section's Update All is not the whole batch")
     }
 
+    func testMacUpCaskThatNeedsTerminalIsAManualUpdate() async {
+        var updatedSelf = false
+        let store = store(installSource: .homebrew) { _ in updatedSelf = true }
+        var cask = pkg("macup", manager: .brew, kind: "cask")
+        cask.latest = "99.0.0"
+        cask.extra = "admin"
+        store.loadFixture(reports: [], packages: [cask], log: "")
+
+        XCTAssertEqual(store.individualSelfUpdate, cask)
+        XCTAssertFalse(store.canUpdateAll)
+        await store.upgradeAllEligible()
+        XCTAssertFalse(updatedSelf)
+    }
+
     func testNothingIsInstalledAutomaticallyUnlessAskedFor() async {
         try? reportOutdatedToolchain()
         settings.autoUpdate = false

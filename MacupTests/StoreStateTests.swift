@@ -80,7 +80,7 @@ final class StoreStateTests: XCTestCase {
         ])
         settings.showMacOSUpdates = false
         XCTAssertEqual(store.visible.map(\.name), ["lodash"])
-        XCTAssertEqual(store.badgeCount, 1, "and they are not counted in the menu bar either")
+        XCTAssertEqual(store.updatableCount, 1, "and they are not counted in the menu bar either")
         settings.showMacOSUpdates = true
         XCTAssertEqual(store.visible.map(\.name).sorted(), ["Safari", "lodash"])
     }
@@ -109,7 +109,7 @@ final class StoreStateTests: XCTestCase {
         let store = store([pkg("fresh", released: 3600), pkg("settled", released: 30 * 3600)])
         XCTAssertEqual(store.eligible.map(\.name), ["settled"])
         XCTAssertEqual(store.waiting.map(\.name), ["fresh"])
-        XCTAssertEqual(store.badgeCount, 1)
+        XCTAssertEqual(store.updatableCount, 1)
     }
 
     func testASecurityFixWaitsForTheShorterThreshold() {
@@ -123,7 +123,7 @@ final class StoreStateTests: XCTestCase {
             pkg("lodash", released: 30 * 3600),
             pkg("Sequoia", manager: .macos, released: 30 * 3600),
         ])
-        XCTAssertEqual(store.badgeCount, 2)
+        XCTAssertEqual(store.individualUpdateCount, 1)
         XCTAssertEqual(store.updatableCount, 1, "macOS updates are a hand-off to System Settings")
     }
 
@@ -176,6 +176,31 @@ final class StoreStateTests: XCTestCase {
         XCTAssertEqual(store.visible, [])
         XCTAssertEqual(store.history.records.first?.kind, .ignore)
         XCTAssertEqual(store.history.records.first?.package, "stub")
+    }
+
+    func testIgnoreStaysOutOfTheUpdateListsAfterARescan() {
+        var desktop = pkg("Desktop", manager: .apps, released: 30 * 3600)
+        desktop.installation = InstallationReference(
+            path: "/Applications/Desktop.app", root: "/Applications", owner: "Vendor",
+            update: InstallationAction(kind: .openApp, executable: "/Applications/Desktop.app"))
+        let npm = pkg("npm-tool", released: 30 * 3600)
+        let store = store([desktop, npm])
+        XCTAssertEqual(store.eligible.count, 2)
+        XCTAssertEqual(store.individualUpdates.map(\.id), [desktop.id])
+        XCTAssertEqual(store.batchUpdates.map(\.id), [npm.id])
+
+        store.ignore(desktop)
+        store.ignore(npm)
+        store.merge(ScanResult(packages: [desktop, npm]), scanned: [.apps, .npm])
+
+        XCTAssertEqual(store.primaryUpdateList.readyCount, 0)
+        XCTAssertTrue(store.individualUpdates.isEmpty)
+        XCTAssertTrue(store.batchUpdates.isEmpty)
+        XCTAssertFalse(store.hasAutomaticUpdates)
+        XCTAssertEqual(Set(store.ignored.map(\.id)), [desktop.id, npm.id])
+
+        store.unignore(id: desktop.id)
+        XCTAssertEqual(store.eligible.map(\.id), [desktop.id])
     }
 
     func testUnignoringPutsItBackAndIsRecorded() {

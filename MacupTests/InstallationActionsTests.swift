@@ -62,6 +62,20 @@ final class InstallationActionsTests: XCTestCase {
         } catch { XCTAssertTrue(error.localizedDescription.contains("still at 1.0"), error.localizedDescription) }
     }
 
+    func testStaleNpmTargetBelowTheInstalledVersionIsRejectedBeforeRunning() async throws {
+        let f = try InstallationFixture()
+        let package = try package(f)
+        let path = URL(fileURLWithPath: try XCTUnwrap(package.installation?.path))
+        try f.object(path.appendingPathComponent("package.json"), ["name": "example", "version": "3.0"])
+        do {
+            _ = try await InstallationActions.run(package, environment: f.environment, onOutput: { _ in })
+            XCTFail("An older npm target must not run")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("newer than 2.0"), error.localizedDescription)
+        }
+        XCTAssertTrue(f.calls.isEmpty)
+    }
+
     func testHandoffOpensExactAppAndDoesNotClaimItWasUpdated() async throws {
         let f = try InstallationFixture()
         let app = try f.app("Example")
